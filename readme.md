@@ -4,6 +4,16 @@
 remove WeirdDataView from not needed places like setPixel move etc.
 
 ## changelog
+added area chunk requests: chunk requests made in the same tick are sent as a few rectangles, sized to the limit the server sends on join. Servers without area support get normal chunk requests\
+chunk requests are paced to stay under the server region load limit\
+added world.requestArea(x1, y1, x2, y2)\
+fixed pasteImageData: negative coordinates, extra chunk row and column, waits for pixel quota instead of dropping chunks\
+fixed setTool and setColor sending y as x, wolfMove using x as y, protectChunk and clearChunk rank check, world.leave\
+fixed world border (0xFFFFF chunks), world names are lowercased like the server wants\
+pending chunk requests are rejected on disconnect and the chunk cache is cleared\
+added donation and maxCount opcodes, pquota event now also gives the multiplier\
+canvas is now an optional dependency, ws updated to 8
+
 repaired pasteImageData
 
 added canvasUtils
@@ -125,7 +135,8 @@ Emits when you gets ban.
 `controller` - Enable controller for this bot. (Use only once!).\
 `reconnectTime` - Reconnect time (ms) after disconnect (default - 5000).\
 `worldVerification` - world verification code (default - 25565)
-`unsafe` - Use methods that are supposed to be only for admin or moderator or checking bucket.
+`unsafe` - Use methods that are supposed to be only for admin or moderator or checking bucket.\
+`areaRequests` - Request chunks as areas when the server supports it (default - true).
 
 # Module
 When you require lib, you get object with:
@@ -208,6 +219,8 @@ if(inaccurate) {
 	y = Math.floor(y/Client.options.chunkSize);
 };
 ```
+#### await Client.world.requestArea(x1, y1, x2, y2)
+Request every chunk in the rectangle (chunk coordinates, inclusive). Returns the chunks row by row.
 #### await Client.world.getPixel(x = player.x, y = player.y)
 Request chunk and get pixel.
 #### Client.destroy()

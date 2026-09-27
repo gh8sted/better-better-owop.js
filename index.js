@@ -1,123 +1,165 @@
 (() => {
-  let isBrowser = typeof window !== "undefined";
-  let OWOPUnlocked = (() => {
-    if (typeof OWOP === "undefined") return false;
-    return typeof OWOP.require !== "undefined";
-  })();
+  "use strict";
 
-  if (OWOPUnlocked) {
-    EventEmitter = OWOP.require("events");
-  } else if (isBrowser) {
-    !function(e){"use strict";function t(){}function n(e,t){for(var n=e.length;n--;)if(e[n].listener===t)return n;return-1}function r(e){return function(){return this[e].apply(this,arguments)}}function i(e){return"function"==typeof e||e instanceof RegExp||!(!e||"object"!=typeof e)&&i(e.listener)}var s=t.prototype,o=e.EventEmitter;s.getListeners=function(e){var t,n,r=this._getEvents();if(e instanceof RegExp){t={};for(n in r)r.hasOwnProperty(n)&&e.test(n)&&(t[n]=r[n])}else t=r[e]||(r[e]=[]);return t},s.flattenListeners=function(e){var t,n=[];for(t=0;t<e.length;t+=1)n.push(e[t].listener);return n},s.getListenersAsObject=function(e){var t,n=this.getListeners(e);return n instanceof Array&&(t={},t[e]=n),t||n},s.addListener=function(e,t){if(!i(t))throw new TypeError("listener must be a function");var r,s=this.getListenersAsObject(e),o="object"==typeof t;for(r in s)s.hasOwnProperty(r)&&-1===n(s[r],t)&&s[r].push(o?t:{listener:t,once:!1});return this},s.on=r("addListener"),s.addOnceListener=function(e,t){return this.addListener(e,{listener:t,once:!0})},s.once=r("addOnceListener"),s.defineEvent=function(e){return this.getListeners(e),this},s.defineEvents=function(e){for(var t=0;t<e.length;t+=1)this.defineEvent(e[t]);return this},s.removeListener=function(e,t){var r,i,s=this.getListenersAsObject(e);for(i in s)s.hasOwnProperty(i)&&-1!==(r=n(s[i],t))&&s[i].splice(r,1);return this},s.off=r("removeListener"),s.addListeners=function(e,t){return this.manipulateListeners(!1,e,t)},s.removeListeners=function(e,t){return this.manipulateListeners(!0,e,t)},s.manipulateListeners=function(e,t,n){var r,i,s=e?this.removeListener:this.addListener,o=e?this.removeListeners:this.addListeners;if("object"!=typeof t||t instanceof RegExp)for(r=n.length;r--;)s.call(this,t,n[r]);else for(r in t)t.hasOwnProperty(r)&&(i=t[r])&&("function"==typeof i?s.call(this,r,i):o.call(this,r,i));return this},s.removeEvent=function(e){var t,n=typeof e,r=this._getEvents();if("string"===n)delete r[e];else if(e instanceof RegExp)for(t in r)r.hasOwnProperty(t)&&e.test(t)&&delete r[t];else delete this._events;return this},s.removeAllListeners=r("removeEvent"),s.emitEvent=function(e,t){var n,r,i,s,o=this.getListenersAsObject(e);for(s in o)if(o.hasOwnProperty(s))for(n=o[s].slice(0),i=0;i<n.length;i++)r=n[i],!0===r.once&&this.removeListener(e,r.listener),r.listener.apply(this,t||[])===this._getOnceReturnValue()&&this.removeListener(e,r.listener);return this},s.trigger=r("emitEvent"),s.emit=function(e){var t=Array.prototype.slice.call(arguments,1);return this.emitEvent(e,t)},s.setOnceReturnValue=function(e){return this._onceReturnValue=e,this},s._getOnceReturnValue=function(){return!this.hasOwnProperty("_onceReturnValue")||this._onceReturnValue},s._getEvents=function(){return this._events||(this._events={})},t.noConflict=function(){return e.EventEmitter=o,t},"function"==typeof define&&define.amd?define(function(){return t}):"object"==typeof module&&module.exports?module.exports=t:e.EventEmitter=t}("undefined"!=typeof window?window:this||{});
-    // upper thing is event emitter
+  const isBrowser = typeof window !== "undefined";
+  const OWOPUnlocked = typeof OWOP !== "undefined" && typeof OWOP.require !== "undefined";
+
+  let WebSocketImpl;
+  let EventEmitter;
+  let nodeCanvas = null;
+
+  if (isBrowser) {
+    WebSocketImpl = window.WebSocket;
+    if (OWOPUnlocked) EventEmitter = OWOP.require("events");
   } else {
-    WebSocket = require("ws");
+    WebSocketImpl = require("ws");
     EventEmitter = require("events");
-    Canvas = require("canvas");
   }
 
-  if (!Object.values) Object.values = function(object) {
-    return Object.keys(object).map(function(key) {
-      return object[key];
-    });
+  if (!EventEmitter) {
+    EventEmitter = class EventEmitter {
+      constructor() {
+        this._events = new Map();
+      }
+      on(name, listener) {
+        let list = this._events.get(name);
+        if (!list) this._events.set(name, list = []);
+        list.push(listener);
+        return this;
+      }
+      once(name, listener) {
+        const wrapper = (...args) => {
+          this.off(name, wrapper);
+          listener.apply(this, args);
+        };
+        wrapper.listener = listener;
+        return this.on(name, wrapper);
+      }
+      off(name, listener) {
+        const list = this._events.get(name);
+        if (!list) return this;
+        const i = list.findIndex(l => l === listener || l.listener === listener);
+        if (i !== -1) list.splice(i, 1);
+        return this;
+      }
+      removeAllListeners(name) {
+        if (name === undefined) this._events.clear();
+        else this._events.delete(name);
+        return this;
+      }
+      emit(name, ...args) {
+        const list = this._events.get(name);
+        if (!list || !list.length) return false;
+        for (const listener of list.slice()) listener.apply(this, args);
+        return true;
+      }
+    };
+    EventEmitter.prototype.addListener = EventEmitter.prototype.on;
+    EventEmitter.prototype.removeListener = EventEmitter.prototype.off;
   }
+
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
   class Bucket {
-    constructor(rate, time, infinite) {
+    constructor(rate, time, infinite = false) {
       this.lastCheck = Date.now();
       this.allowance = rate;
       this.rate = rate;
       this.time = time;
-      this.infinite = infinite;
-    };
+      this.infinite = infinite || time === 0;
+    }
     update() {
-      this.allowance += (Date.now() - this.lastCheck) / 1000 * (this.rate / this.time);
-      this.lastCheck = Date.now();
-      if (this.allowance > this.rate) {
-        this.allowance = this.rate;
-      }
-    };
-    canSpend(count) {
-      if (this.infinite) {
-        return true;
-      }
-
+      if (this.infinite) return;
+      const now = Date.now();
+      this.allowance = Math.min(this.rate, this.allowance + (now - this.lastCheck) / 1000 * (this.rate / this.time));
+      this.lastCheck = now;
+    }
+    canSpend(count = 1) {
+      if (this.infinite) return true;
       this.update();
-      if (this.allowance < count) {
-        return false;
-      }
+      if (this.allowance < count) return false;
       this.allowance -= count;
       return true;
-    };
-  };
+    }
+    timeUntil(count = 1) {
+      if (this.infinite) return 0;
+      this.update();
+      if (this.allowance >= count) return 0;
+      if (this.rate <= 0 || count > this.rate) return Infinity;
+      return Math.ceil((count - this.allowance) * this.time / this.rate * 1000);
+    }
+    async spend(count = 1) {
+      for (;;) {
+        const wait = this.timeUntil(count);
+        if (wait === Infinity) return false;
+        if (wait === 0 && this.canSpend(count)) return true;
+        await sleep(wait);
+      }
+    }
+  }
 
   class WeirdDataView {
-    constructor(arrayBuffer = new ArrayBuffer()) {
+    constructor(arrayBuffer = new ArrayBuffer(0)) {
       this.offset = 0;
       this.dv = new DataView(arrayBuffer);
     }
     get buffer() {
       return this.dv.buffer;
     }
-    // set
-    // 8
+    get byteLength() {
+      return this.dv.byteLength;
+    }
     setUint8(value, offset = this.offset, addToOffset = true) {
-      let data = this.dv.setUint8(offset, value);
+      this.dv.setUint8(offset, value);
       this.offset = addToOffset ? offset + 1 : offset;
     }
     setInt8(value, offset = this.offset, addToOffset = true) {
-      let data = this.dv.setInt8(offset, value);
+      this.dv.setInt8(offset, value);
       this.offset = addToOffset ? offset + 1 : offset;
     }
-    // 16
     setUint16(value, offset = this.offset, littleEndian = true, addToOffset = true) {
-      let data = this.dv.setUint16(offset, value, littleEndian);
+      this.dv.setUint16(offset, value, littleEndian);
       this.offset = addToOffset ? offset + 2 : offset;
     }
     setInt16(value, offset = this.offset, littleEndian = true, addToOffset = true) {
-      let data = this.dv.setInt16(offset, value, littleEndian);
+      this.dv.setInt16(offset, value, littleEndian);
       this.offset = addToOffset ? offset + 2 : offset;
     }
-    // 32
     setUint32(value, offset = this.offset, littleEndian = true, addToOffset = true) {
-      let data = this.dv.setUint32(offset, value, littleEndian);
+      this.dv.setUint32(offset, value, littleEndian);
       this.offset = addToOffset ? offset + 4 : offset;
     }
     setInt32(value, offset = this.offset, littleEndian = true, addToOffset = true) {
-      let data = this.dv.setInt32(offset, value, littleEndian);
+      this.dv.setInt32(offset, value, littleEndian);
       this.offset = addToOffset ? offset + 4 : offset;
     }
-
-    // get
-    // 8
     getUint8(offset = this.offset, addToOffset = true) {
-      let data = this.dv.getUint8(offset);
+      const data = this.dv.getUint8(offset);
       this.offset = addToOffset ? offset + 1 : offset;
       return data;
     }
     getInt8(offset = this.offset, addToOffset = true) {
-      let data = this.dv.getInt8(offset);
+      const data = this.dv.getInt8(offset);
       this.offset = addToOffset ? offset + 1 : offset;
       return data;
     }
-    // 16
     getUint16(offset = this.offset, littleEndian = true, addToOffset = true) {
-      let data = this.dv.getUint16(offset, littleEndian);
+      const data = this.dv.getUint16(offset, littleEndian);
       this.offset = addToOffset ? offset + 2 : offset;
       return data;
     }
     getInt16(offset = this.offset, littleEndian = true, addToOffset = true) {
-      let data = this.dv.getInt16(offset, littleEndian);
+      const data = this.dv.getInt16(offset, littleEndian);
       this.offset = addToOffset ? offset + 2 : offset;
       return data;
     }
-    // 32
     getUint32(offset = this.offset, littleEndian = true, addToOffset = true) {
-      let data = this.dv.getUint32(offset, littleEndian);
+      const data = this.dv.getUint32(offset, littleEndian);
       this.offset = addToOffset ? offset + 4 : offset;
       return data;
     }
     getInt32(offset = this.offset, littleEndian = true, addToOffset = true) {
-      let data = this.dv.getInt32(offset, littleEndian);
+      const data = this.dv.getInt32(offset, littleEndian);
       this.offset = addToOffset ? offset + 4 : offset;
       return data;
     }
@@ -130,58 +172,44 @@
     constructor() {
       this.chunks = {};
       this.chunkProtected = {};
-    };
-
+    }
     setChunk(x, y, data) {
       if (!data || typeof x !== "number" || typeof y !== "number") throw new Error("x or y is not a number or no data!");
-
       return this.chunks[`${x},${y}`] = data;
-    };
+    }
     getChunk(x, y) {
       return this.chunks[`${x},${y}`];
-    };
+    }
     removeChunk(x, y) {
+      delete this.chunkProtected[`${x},${y}`];
       return delete this.chunks[`${x},${y}`];
-    };
+    }
     setPixel(x, y, rgb) {
-      if (typeof rgb !== "object" || typeof x !== "number" || typeof y !== "number") throw new Error("x or y is not a number or rgb is not array!");
-      const chunkX = Math.floor(x / Client.options.chunkSize);
-      const chunkY = Math.floor(y / Client.options.chunkSize);
-
-      const chunk = this.getChunk(chunkX, chunkY);
-      if (!chunk) return;
-
-      const i = ChunkSystem.getIbyXY(x & Client.options.chunkSize - 1, y & Client.options.chunkSize - 1, Client.options.chunkSize);
-
+      const size = Client.options.chunkSize;
+      const chunk = this.getChunk(Math.floor(x / size), Math.floor(y / size));
+      if (!chunk) return false;
+      const i = ChunkSystem.getIbyXY(x & size - 1, y & size - 1, size);
       chunk[i] = rgb[0];
       chunk[i + 1] = rgb[1];
       chunk[i + 2] = rgb[2];
       return true;
-    };
+    }
     getPixel(x, y) {
-      if (typeof x !== "number" || typeof y !== "number") throw new Error("x or y is not a number!");
-      const chunkX = Math.floor(x / Client.options.chunkSize);
-      const chunkY = Math.floor(y / Client.options.chunkSize);
-
-      const chunk = this.getChunk(chunkX, chunkY);
-
+      const size = Client.options.chunkSize;
+      const chunk = this.getChunk(Math.floor(x / size), Math.floor(y / size));
       if (!chunk) return;
-
-      const i = ChunkSystem.getIbyXY(x & Client.options.chunkSize - 1, y & Client.options.chunkSize - 1, Client.options.chunkSize);
+      const i = ChunkSystem.getIbyXY(x & size - 1, y & size - 1, size);
       return [chunk[i], chunk[i + 1], chunk[i + 2]];
-    };
+    }
     setChunkProtection(x, y, newState) {
-      if (typeof x !== "number" || typeof y !== "number") throw new Error("x or y is not a number!");
-
       if (newState) this.chunkProtected[`${x},${y}`] = true;
       else delete this.chunkProtected[`${x},${y}`];
       return true;
     }
     isProtected(x, y) {
-      if (typeof x !== "number" || typeof y !== "number") throw new Error("x or y is not a number!");
       return !!this.chunkProtected[`${x},${y}`];
     }
-  };
+  }
 
   const canvasUtils = {
     getIbyXY(x, y, w) {
@@ -191,101 +219,64 @@
       return Math.round(color1 + (color2 - color1) * factor);
     },
     lerp(color1, color2, factor = 0.5) {
-      let result = new Uint8ClampedArray(3); // i don't really want other values like NaN
-
-      for (let i = 0; i < 3; i++) {
-        result[i] = canvasUtils._lerp(color1[i], color2[i], factor);
-      }
+      const result = new Uint8ClampedArray(3);
+      for (let i = 0; i < 3; i++) result[i] = canvasUtils._lerp(color1[i], color2[i], factor);
       return result;
     },
-    imageDataToCtx(imageData) { // canvas = ctx.canvas
-      let canvas = canvasUtils.createCanvas(imageData.width, imageData.height);
-      let ctx = canvas.getContext("2d");
-
+    node() {
+      if (!nodeCanvas) nodeCanvas = require("canvas");
+      return nodeCanvas;
+    },
+    createCanvas(width, height) {
+      if (!isBrowser) return canvasUtils.node().createCanvas(width, height);
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      return canvas;
+    },
+    createImageData(...args) {
+      if (!isBrowser) return canvasUtils.node().createImageData(...args);
+      return document.createElement("canvas").getContext("2d").createImageData(...args);
+    },
+    imageDataToCtx(imageData) {
+      const ctx = canvasUtils.createCanvas(imageData.width, imageData.height).getContext("2d");
       ctx.putImageData(imageData, 0, 0);
       return ctx;
     },
-    createCanvas(width, height) {
-      let canvas;
-      if (isBrowser) {
-        canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-      } else {
-        canvas = new Canvas.Canvas(width, height);
-      }
-      return canvas;
-    },
-    createImageData() {
-      let imageData;
-
-      if (isBrowser) {
-        let canvas = document.createElement("canvas");
-        let ctx = canvas.getContext("2d");
-        imageData = ctx.createImageData(...arguments);
-      } else {
-        imageData = Canvas.createImageData(...arguments);
-      }
-
-      return imageData;
-    },
     dataToImageData(data, width, height, hasAlpha = true, alpha = 255) {
-      let imageData = canvasUtils.createImageData(width, height);
-      if (!hasAlpha) {
-        data = canvasUtils.addAlphaToData(data, alpha);
-      }
-
-      for (let i = 0; i < data.length; i++) imageData.data[i] = data[i]; // WTF WHY IT CAN'T BE JUST image.data = data; WHYYYYYYYYYYYYYYYYYYYYYYYYYYY
-
+      const imageData = canvasUtils.createImageData(width, height);
+      imageData.data.set(hasAlpha ? data : canvasUtils.addAlphaToData(data, alpha));
       return imageData;
     },
     removeAlphaFromImageData(data) {
       if (data.length % 4 !== 0) throw new Error("Data is not image data");
-
-      let newData = new Uint8ClampedArray(data.length - data.length / 4);
-      for (let i = 0, i2 = 0; i < newData.length;) {
-        newData[i++] = data[i2++];
-        newData[i++] = data[i2++];
-        newData[i++] = data[i2++];
-        i2++;
+      const newData = new Uint8ClampedArray(data.length / 4 * 3);
+      for (let i = 0, j = 0; i < newData.length; j++) {
+        newData[i++] = data[j++];
+        newData[i++] = data[j++];
+        newData[i++] = data[j++];
       }
       return newData;
     },
     addAlphaToData(data, alpha = 255) {
-      if (data.length % 3 !== 0) throw new Error("Data is not data ;-;");
-      let newData = new Uint8ClampedArray(data.length + data.length / 3);
-
-      for (let i = 0, i2 = 0; i < newData.length;) {
-        newData[i++] = data[i2++];
-        newData[i++] = data[i2++];
-        newData[i++] = data[i2++];
+      if (data.length % 3 !== 0) throw new Error("Data is not RGB data");
+      const newData = new Uint8ClampedArray(data.length / 3 * 4);
+      for (let i = 0, j = 0; i < newData.length;) {
+        newData[i++] = data[j++];
+        newData[i++] = data[j++];
+        newData[i++] = data[j++];
         newData[i++] = alpha;
       }
       return newData;
-    }/*,
-    lerpImageDataWithNormalColors(imageData, imageDataWithoutAlphaChannel) { // i will delete it but i added it idk why
-      let lerped = new Uint8ClampedArray(imageDataWithoutAlphaChannel.length);
-      for (let i = 0, i2 = 0; i < imageData.length;) {
-        let factor = imageData[i + 3];
-        lerped[i2] = canvasUtils._lerp(imageDataWithoutAlphaChannel[i2], imageData[i], factor / 255);
-        i++;
-        i2++;
-        lerped[i2] = canvasUtils._lerp(imageDataWithoutAlphaChannel[i2], imageData[i], factor / 255);
-        i++;
-        i2++;
-        lerped[i2] = canvasUtils._lerp(imageDataWithoutAlphaChannel[i2], imageData[i], factor / 255);
-        i++;
-        i2++;
-
-        i++;
-      }
-      return lerped;
-    }*/
+    }
   };
 
   class Client extends EventEmitter {
     static options = {
       chunkSize: 16,
+      regionSize: 16,
+      maxTileSize: 256,
+      regionLoadBucket: [300, 5],
       maxChatBuffer: 256,
       maxMessageLength: {
         0: 128,
@@ -294,7 +285,7 @@
         3: 16384
       },
       maxWorldNameLength: 24,
-      worldBorder: 0xFFFFFF, // or Math.pow(2, 24)-1
+      worldBorder: 0xFFFFF,
       misc: {
         chatVerification: String.fromCharCode(10),
         tokenVerification: "CaptchA",
@@ -308,13 +299,17 @@
         setRank: 4,
         captcha: 5,
         setPQuota: 6,
-        chunkProtected: 7
+        chunkProtected: 7,
+        maxCount: 8,
+        donUntil: 9,
+        chunkArea: 10,
+        areaLimit: 11
       },
       chatQuota: {
         0: [4, 6],
         1: [4, 6],
-        2: [10, 3],
-        3: [0, 1000]
+        2: [4, 6],
+        3: [4, 0]
       },
       captchaState: {
         WAITING: 0,
@@ -326,7 +321,7 @@
       tools: {
         0: [1, "cursor"],
         1: [0, "move"],
-        2: [0, "pippete"],
+        2: [0, "pipette"],
         3: [2, "eraser"],
         4: [0, "zoom"],
         5: [1, "bucket"],
@@ -337,45 +332,43 @@
         10: [2, "copy"]
       }
     };
+
     static utils = {
       shouldMove(x1, y1, x2, y2) {
-        let distx = Math.trunc(x2 / Client.options.chunkSize) - Math.trunc(x1 / Client.options.chunkSize);
-        distx *= distx;
-        let disty = Math.trunc(y2 / Client.options.chunkSize) - Math.trunc(y1 / Client.options.chunkSize);
-        disty *= disty;
-
-        let dist = Math.sqrt(distx + disty);
-
-        return dist >= 3;
+        const size = Client.options.chunkSize;
+        const dx = Math.floor(x2 / size) - Math.floor(x1 / size);
+        const dy = Math.floor(y2 / size) - Math.floor(y1 / size);
+        return dx * dx + dy * dy >= 9;
+      },
+      // Decodes one RLE chunk at pos into out (RGB), returns the position after it
+      decodeChunk(src, pos, out) {
+        const length = src[pos] | src[pos + 1] << 8;
+        const runs = src[pos + 2] | src[pos + 3] << 8;
+        const data = pos + 4 + runs * 2;
+        let p = data;
+        let u = 0;
+        for (let i = 0; i < runs; i++) {
+          const runAt = data + (src[pos + 4 + i * 2] | src[pos + 5 + i * 2] << 8);
+          out.set(src.subarray(p, runAt), u);
+          u += runAt - p;
+          let count = src[runAt] | src[runAt + 1] << 8;
+          const r = src[runAt + 2];
+          const g = src[runAt + 3];
+          const b = src[runAt + 4];
+          p = runAt + 5;
+          while (count--) {
+            out[u++] = r;
+            out[u++] = g;
+            out[u++] = b;
+          }
+        }
+        out.set(src.subarray(p, p + length - u), u);
+        return p + length - u;
       },
       decompress(u8arr) {
-        var originalLength = u8arr[1] << 8 | u8arr[0];
-        var u8decompressedarr = new Uint8ClampedArray(originalLength);
-        var numOfRepeats = u8arr[3] << 8 | u8arr[2];
-        var offset = numOfRepeats * 2 + 4;
-        var uptr = 0;
-        var cptr = offset;
-        for (var i = 0; i < numOfRepeats; i++) {
-          var currentRepeatLoc = (u8arr[4 + i * 2 + 1] << 8 | u8arr[4 + i * 2]) + offset;
-          while (cptr < currentRepeatLoc) {
-            u8decompressedarr[uptr++] = u8arr[cptr++];
-          }
-          var repeatedNum = u8arr[cptr + 1] << 8 | u8arr[cptr];
-          var repeatedColorR = u8arr[cptr + 2];
-          var repeatedColorG = u8arr[cptr + 3];
-          var repeatedColorB = u8arr[cptr + 4];
-          cptr += 5;
-          while (repeatedNum--) {
-            u8decompressedarr[uptr] = repeatedColorR;
-            u8decompressedarr[uptr + 1] = repeatedColorG;
-            u8decompressedarr[uptr + 2] = repeatedColorB;
-            uptr += 3;
-          }
-        }
-        while (cptr < u8arr.length) {
-          u8decompressedarr[uptr++] = u8arr[cptr++];
-        }
-        return u8decompressedarr;
+        const out = new Uint8ClampedArray(u8arr[0] | u8arr[1] << 8);
+        Client.utils.decodeChunk(u8arr, 0, out);
+        return out;
       },
       Player: class {
         constructor(id) {
@@ -384,12 +377,13 @@
           this.x = 0;
           this.y = 0;
           this.color = [0, 0, 0];
+          this.tool = 0;
           this.rank = 0;
         }
       },
       createChunkFromRGB(color) {
-        let tile = new Uint8ClampedArray(Client.options.chunkSize * Client.options.chunkSize * 3);
-        for (var i = 0; i < tile.length;) {
+        const tile = new Uint8ClampedArray(Client.options.chunkSize * Client.options.chunkSize * 3);
+        for (let i = 0; i < tile.length;) {
           tile[i++] = color[0];
           tile[i++] = color[1];
           tile[i++] = color[2];
@@ -397,42 +391,47 @@
         return tile;
       },
       isArraysSame(...arrays) {
-        arrays = arrays.map(array => JSON.stringify(array));
-
-        return !arrays.filter(array => arrays[0] !== array).length;
+        const first = arrays[0];
+        for (let a = 1; a < arrays.length; a++) {
+          const other = arrays[a];
+          if (!first || !other || first.length !== other.length) return false;
+          for (let i = 0; i < first.length; i++) if (first[i] !== other[i]) return false;
+        }
+        return true;
       }
     };
+
     constructor(options = {}) {
       super();
-      const that = this;
-      this.chunkSystem = new ChunkSystem();
-      this.pendingLoad = {};
-      this.destroyed = false;
+      this.clientOptions = options = Object.assign({
+        ws: "wss://ourworldofpixels.com",
+        world: "main",
+        protocol: 1,
+        autoConnectWorld: true,
+        autoMakeSocket: true,
+        log: true,
+        reconnect: false,
+        reconnectTime: 5000,
+        reconnectTries: -1,
+        areaRequests: true,
+        captchaSiteKey: "6LcgvScUAAAAAARUXtwrM8MP0A0N70z4DHNJh-KI"
+      }, options);
+      if (!options.origin && !isBrowser) options.origin = options.ws.replace(/^ws/, "http");
+      if (options.protocol === 0) options.areaRequests = false;
 
-      if (!options.ws) options.ws = "wss://ourworldofpixels.com";
-      if (!options.origin && !isBrowser) options.origin = options.ws.replace("ws", "http");
-      if (typeof options.protocol === "undefined") options.protocol = 1;
-      if (typeof options.autoConnectWorld === "undefined") options.autoConnectWorld = true;
-      if (typeof options.log === "undefined") options.log = true;
-      if (typeof options.autoMakeSocket === "undefined") options.autoMakeSocket = true;
-      if (typeof options.captchaSiteKey === "undefined") options.captchaSiteKey = "6LcgvScUAAAAAARUXtwrM8MP0A0N70z4DHNJh-KI";
-      if (typeof options.reconnectTime === "undefined") options.reconnectTime = 5000;
-      if (typeof options.reconnectTries === "undefined") options.reconnectTries = -1; // endless
       this.reconnectTries = options.reconnectTries;
-
-      if (options.controller && !isBrowser) {
-        const stdin = process.openStdin();
-        stdin.on("data", d => {
-          const msg = d.toString().trim();
-          try {
-            return console.log(String(eval(msg)).slice(0, 1000));
-          } catch (e) {
-            console.log('[ERROR]: ' + e.name + ": " + e.message + "\n" + e.stack);
-          }
-        });
-      }
-      this.clientOptions = options;
-
+      this.destroyed = false;
+      this.isWorldConnected = false;
+      this.ws = null;
+      this.chunkSystem = new ChunkSystem();
+      this.pendingChunks = new Map();
+      this.loadQueue = new Map();
+      this.loadScheduled = false;
+      this.loadTimer = null;
+      this.regionBucket = new Bucket(...Client.options.regionLoadBucket);
+      this.maxAreaChunks = 0;
+      this.tileSize = Client.options.regionSize;
+      this.chunksInFlight = 0;
       this.players = {};
       this.player = {
         id: null,
@@ -441,617 +440,652 @@
         x: 0,
         y: 0,
         rank: 0,
-
         nick: options.nick,
         chatBucket: new Bucket(...Client.options.chatQuota[0]),
-        pixelBucket: new Bucket(48, 4)
+        pixelBucket: new Bucket(0, 1),
+        pixelMultiplier: 1,
+        donationUntil: 0
       };
+
+      if (options.controller && !isBrowser) {
+        process.openStdin().on("data", d => {
+          try {
+            console.log(String(eval(d.toString().trim())).slice(0, 1000));
+          } catch (e) {
+            console.log(`[ERROR]: ${e.name}: ${e.message}\n${e.stack}`);
+          }
+        });
+      }
+
       this.chat = {
-        send(message, sendModifier = true) {
-          if (!that.ws ||
-            that.ws.readyState !== 1) return false;
-          if (!that.clientOptions.unsafe) {
-            if (!that.player.chatBucket.canSpend(1)) return false;
-            message = message.slice(0, Client.options.maxMessageLength[that.player.rank]);
-          }
-          if (sendModifier) message = that.chat.sendModifier(message);
-
-          that.ws.send(message + Client.options.misc.chatVerification);
-        },
-        recvModifier(message) {
-          return message;
-        },
-        sendModifier(message) {
-          return message;
-        },
         messages: [],
-        /*
-        0-3 - normal owop ranks
-        4 - discord
-        */
-        parseMessage(msg) {
-          let something = msg.split(": ");
-
-          if (msg.startsWith("DEV") ||
-            msg.toLowerCase().startsWith("server:") ||
-            msg[0] === "<" ||
-            something.length < 2) return [null, null, null, msg];
-
-          let before = something.shift();
-          let message = something.join(": ").trim();
-
-          let user = {
-            rank: 0,
-            id: null,
-            nick: ""
+        send: (message, sendModifier = true) => {
+          if (!this.isOpen()) return false;
+          if (!options.unsafe) {
+            if (this.player.rank < 3 && !this.player.chatBucket.canSpend(1)) return false;
+            message = message.slice(0, Client.options.maxMessageLength[this.player.rank]);
           }
+          if (sendModifier) message = this.chat.sendModifier(message);
+          this.ws.send(message + Client.options.misc.chatVerification);
+          return true;
+        },
+        recvModifier: message => message,
+        sendModifier: message => message,
+        // returns [user, message, isTell, rawMessage], user.rank 4 is discord
+        parseMessage: msg => {
+          const parts = msg.split(": ");
+          if (msg.startsWith("DEV") || msg.toLowerCase().startsWith("server:") || msg.startsWith("[Server]") ||
+            msg[0] === "<" || parts.length < 2) return [null, null, null, msg];
+
+          const before = parts.shift();
+          const message = parts.join(": ").trim();
+          const user = { rank: 0, id: null, nick: "" };
           let tell = false;
 
           if (before.startsWith("[D]")) {
-            user.rank = 4; // rank 4 is discord
-            user.nick = before.slice(4).trim(); // two ways one is spliting by space second is by just slicing 4 letters
-
+            user.rank = 4;
+            user.nick = before.slice(4).trim();
           } else if (before.startsWith("(M)")) {
-            user.nick = before.slice(4).trim();
             user.rank = 2;
-          } else if (before.startsWith("(A)")) {
             user.nick = before.slice(4).trim();
+          } else if (before.startsWith("(A)")) {
             user.rank = 3;
-          } else if (before.startsWith("[") || /[0-9]/g.test(before[0])) {
-            if (before.startsWith("[")) {
-              user.id = +before.split("]")[0].substr(1);
-              user.nick = before.split("]");
-              user.nick.shift();
-              user.nick = user.nick.join("]").trim();
-            } else {
-              user.id = +before;
-              user.nick = before.trim(); // trim is not needed i think
-            }
-
-            user.rank = 0; //that.players[user.id] ? that.players[user.id].rank : 0;
-          } else if (before.startsWith("-> ") && /[0-9]/g.test(before[4])) {
+            user.nick = before.slice(4).trim();
+          } else if (before.startsWith("[")) {
+            const end = before.indexOf("]");
+            user.id = +before.slice(1, end);
+            user.nick = before.slice(end + 1).trim();
+          } else if (/^[0-9]/.test(before)) {
+            user.id = +before;
+            user.nick = before.trim();
+          } else if (/^-> [0-9]/.test(before)) {
             tell = true;
             user.id = +before.split(" ")[1];
-            user.nick = user.id.toString();
-
-            user.rank = 0 //that.players[user.id] ? that.players[user.id].rank : 0;
+            user.nick = String(user.id);
           } else if (before.toLowerCase().startsWith("-> you tell")) {
-            user.id = that.player.id;
-            user.nick = that.player.nick;
             tell = true;
+            user.id = this.player.id;
+            user.nick = this.player.nick;
           }
           return [user, message, tell, msg];
         }
       };
 
       this.world = {
-        join(name = "main") {
-          let nameCopy = name = (name.replace(/[^a-zA-Z0-9\._]/gm, "").slice(0, 24) || "main");
-          nameCopy = nameCopy.split("").map(x => x.charCodeAt(0));
-
-          let dv = new DataView(new ArrayBuffer(name.length + 2));
-
-          for (let i = 0; i < name.length; i++) dv.setUint8(i, nameCopy[i] || 0);
-
-          dv.setUint16(name.length, that.clientOptions.worldVerification || Client.options.misc.worldVerification, true);
-
-          that.ws.send(dv.buffer);
-          that.world.name = name;
-          that.log("Joining world: " + name);
+        name: null,
+        join: (name = options.world) => {
+          name = String(name).toLowerCase().replace(/[^a-z0-9._]/g, "").slice(0, Client.options.maxWorldNameLength) || "main";
+          const buf = new Uint8Array(name.length + 2);
+          for (let i = 0; i < name.length; i++) buf[i] = name.charCodeAt(i);
+          new DataView(buf.buffer).setUint16(name.length, options.worldVerification || Client.options.misc.worldVerification, true);
+          this.ws.send(buf.buffer);
+          this.world.name = name;
+          this.log(`Joining world: ${name}`);
         },
-        leave() {
-          this.ws.close(); // bug it will reconnect if can
+        leave: () => {
+          if (this.ws) this.ws.close();
         },
-        move(x = that.player.x, y = that.player.y) {
-          if (that.ws.readyState !== 1) return false;
-
-          that.player.x = x = +x;
-          that.player.y = y = +y;
-
-          x *= 16;
-          y *= 16;
-
-          let dv = new WeirdDataView(new ArrayBuffer(12));
-          dv.setInt32(x);
-          dv.setInt32(y);
-          dv.setUint8(that.player.color[0]);
-          dv.setUint8(that.player.color[1]);
-          dv.setUint8(that.player.color[2]);
-          dv.setUint8(that.player.tool);
-          that.ws.send(dv.buffer);
+        move: (x = this.player.x, y = this.player.y) => {
+          if (!this.isOpen()) return false;
+          this.player.x = +x;
+          this.player.y = +y;
+          this.sendPlayerUpdate();
           return true;
         },
-        setPixel(x = that.player.x, y = that.player.y, color = that.player.color, wolfMove, sneaky, move = (that.player.rank < 3)) {
-          if (that.ws.readyState !== 1) return false;
-          let oldX = that.player.x;
-          let oldY = that.player.y;
-
-          x = +x;
-          y = +y;
-          if (!that.clientOptions.unsafe && (!that.player.pixelBucket.canSpend(1) || that.player.rank === 0)) return false;
+        setPixel: (x = this.player.x, y = this.player.y, color = this.player.color, wolfMove, sneaky, move = this.player.rank < 3) => {
+          if (!this.isOpen()) return false;
+          x = Math.floor(x);
+          y = Math.floor(y);
+          if (!options.unsafe && (this.player.rank === 0 || !this.player.pixelBucket.canSpend(1))) return false;
+          const oldX = this.player.x;
+          const oldY = this.player.y;
+          this.player.color = color;
           if (wolfMove) {
-            if (Client.utils.shouldMove(that.player.x, that.player.x, x, y)) that.world.move(x, y);
+            if (Client.utils.shouldMove(this.player.x, this.player.y, x, y)) this.world.move(x, y);
           } else if (move) {
-            that.world.move(x, y);
+            this.world.move(x, y);
           }
-          that.player.color = color;
-          let dv = new WeirdDataView(new ArrayBuffer(11));
-          dv.setInt32(x);
-          dv.setInt32(y);
-          dv.setUint8(that.player.color[0]);
-          dv.setUint8(that.player.color[1]);
-          dv.setUint8(that.player.color[2]);
-          that.ws.send(dv.buffer);
-
-          if (sneaky) that.world.move(oldX, oldY);
-          return true;
-        },
-        pasteChunk(x, y, data) {
-          if (that.ws.readyState !== 1 || !that.clientOptions.unsafe && that.player.rank < 2) return false;
-
-          let dv = new DataView(new ArrayBuffer(8 + Client.options.chunkSize * Client.options.chunkSize * 3));
+          const dv = new DataView(new ArrayBuffer(11));
           dv.setInt32(0, x, true);
           dv.setInt32(4, y, true);
-          for (let i = 0; i < data.length; i++) dv.setUint8(8 + i, data[i]);
-
-          that.ws.send(dv.buffer);
+          dv.setUint8(8, color[0]);
+          dv.setUint8(9, color[1]);
+          dv.setUint8(10, color[2]);
+          this.ws.send(dv.buffer);
+          if (sneaky) this.world.move(oldX, oldY);
           return true;
         },
-        async pasteImageData(x, y, imageData, isImage) { // tried to do fastest as possible
-          if (that.ws.readyState !== 1 || !that.clientOptions.unsafe && that.player.rank < 2) return false;
+        setTool: (tool = 0) => {
+          this.player.tool = +tool;
+          if (!this.isOpen()) return false;
+          this.sendPlayerUpdate();
+          return true;
+        },
+        setColor: (color = [0, 0, 0]) => {
+          this.player.color = color;
+          if (!this.isOpen()) return false;
+          this.sendPlayerUpdate();
+          return true;
+        },
+        pasteChunk: (x, y, data) => {
+          if (!this.isOpen() || !options.unsafe && this.player.rank < 2) return false;
+          const buf = new Uint8Array(8 + Client.options.chunkSize * Client.options.chunkSize * 3);
+          const dv = new DataView(buf.buffer);
+          dv.setInt32(0, x, true);
+          dv.setInt32(4, y, true);
+          buf.set(data, 8);
+          this.ws.send(buf.buffer);
+          return true;
+        },
+        // image is ImageData, or a canvas/image when isImage is true, transparent pixels keep what is already there
+        pasteImageData: async (x, y, image, isImage) => {
+          if (!this.isOpen() || !options.unsafe && this.player.rank < 2) return false;
+          x = Math.floor(x);
+          y = Math.floor(y);
+          const size = Client.options.chunkSize;
+          const chunkX1 = Math.floor(x / size);
+          const chunkY1 = Math.floor(y / size);
+          const chunkX2 = Math.floor((x + image.width - 1) / size);
+          const chunkY2 = Math.floor((y + image.height - 1) / size);
+          const width = (chunkX2 - chunkX1 + 1) * size;
+          const height = (chunkY2 - chunkY1 + 1) * size;
 
-          // math
-          let chunkXStart = Math.floor(x / Client.options.chunkSize);
-          let chunkYStart = Math.floor(y / Client.options.chunkSize);
+          await this.world.requestArea(chunkX1, chunkY1, chunkX2, chunkY2);
 
-          let chunkXEnd = Math.floor((x + imageData.width) / Client.options.chunkSize) + 1;
-          let chunkYEnd = Math.floor((y + imageData.height) / Client.options.chunkSize) + 1;
-          console.log(x, y, chunkXStart, chunkYStart, chunkXEnd, chunkYEnd)
-
-          let canvasWidthInChunks = chunkXEnd - chunkXStart;
-          let canvasHeightInChunks = chunkYEnd - chunkYStart;
-
-          let posXOnCanvas = x % Client.options.chunkSize;
-          let posYOnCanvas = y % Client.options.chunkSize;
-
-          // some shit
-          let canvas = canvasUtils.createCanvas(canvasWidthInChunks * Client.options.chunkSize, canvasHeightInChunks * Client.options.chunkSize);
-          let ctx = canvas.getContext("2d");
-          let image = isImage ? imageData : canvasUtils.imageDataToCtx(imageData).canvas;
-
-          // requesting chunks and setting them on canvas
-          await new Promise(resolve => {
-            let chunksLasted = canvasWidthInChunks * canvasHeightInChunks;
-
-            for (let xx = chunkXStart, canvasX = 0; xx < chunkXEnd; xx++, canvasX += Client.options.chunkSize) {
-              for (let yy = chunkYStart, canvasY = 0; yy < chunkYEnd; yy++, canvasY += Client.options.chunkSize) {
-
-                that.world.requestChunk(xx, yy).then(data => {
-                  let chunkImageData = canvasUtils.dataToImageData(data, Client.options.chunkSize, Client.options.chunkSize, false);
-
-                  ctx.putImageData(chunkImageData, canvasX, canvasY);
-
-                  chunksLasted--;
-                  if (!chunksLasted) resolve();
-                });
+          const ctx = canvasUtils.createCanvas(width, height).getContext("2d");
+          const background = ctx.createImageData(width, height);
+          for (let cy = chunkY1; cy <= chunkY2; cy++) {
+            for (let cx = chunkX1; cx <= chunkX2; cx++) {
+              const chunk = this.chunkSystem.getChunk(cx, cy);
+              for (let py = 0; py < size; py++) {
+                let i = (((cy - chunkY1) * size + py) * width + (cx - chunkX1) * size) * 4;
+                for (let j = py * size * 3, end = j + size * 3; j < end;) {
+                  background.data[i++] = chunk[j++];
+                  background.data[i++] = chunk[j++];
+                  background.data[i++] = chunk[j++];
+                  background.data[i++] = 255;
+                }
               }
             }
-          });
+          }
+          ctx.putImageData(background, 0, 0);
+          ctx.drawImage(isImage ? image : canvasUtils.imageDataToCtx(image).canvas, x - chunkX1 * size, y - chunkY1 * size);
+          const result = ctx.getImageData(0, 0, width, height).data;
 
-          ctx.drawImage(image, posXOnCanvas, posYOnCanvas); // setting image
-
-          // pasting
-          for (let xx = chunkXStart, canvasX = 0; xx < chunkXEnd; xx++, canvasX += Client.options.chunkSize) {
-            for (let yy = chunkYStart, canvasY = 0; yy < chunkYEnd; yy++, canvasY += Client.options.chunkSize) {
-              let chunkImageData = ctx.getImageData(canvasX, canvasY, Client.options.chunkSize, Client.options.chunkSize);
-              let chunkData = canvasUtils.removeAlphaFromImageData(chunkImageData.data);
-
-              if (Client.utils.isArraysSame(chunkData, that.chunkSystem.getChunk(xx, yy))) continue;
-
-              that.world.pasteChunk(xx, yy, chunkData);
+          for (let cy = chunkY1; cy <= chunkY2; cy++) {
+            for (let cx = chunkX1; cx <= chunkX2; cx++) {
+              const data = new Uint8ClampedArray(size * size * 3);
+              for (let py = 0, j = 0; py < size; py++) {
+                let i = (((cy - chunkY1) * size + py) * width + (cx - chunkX1) * size) * 4;
+                for (let end = j + size * 3; j < end; i++) {
+                  data[j++] = result[i++];
+                  data[j++] = result[i++];
+                  data[j++] = result[i++];
+                }
+              }
+              if (Client.utils.isArraysSame(data, this.chunkSystem.getChunk(cx, cy))) continue;
+              if (!options.unsafe && this.player.rank < 3 && !await this.player.pixelBucket.spend(1)) return false;
+              if (!this.world.pasteChunk(cx, cy, data)) return false;
             }
           }
-
           return true;
         },
-        setTool(tool) {
-          if (that.ws.readyState !== 1) return false;
-          that.player.tool = +tool;
-
-          let dv = new WeirdDataView(new ArrayBuffer(12));
-          dv.setInt32(that.player.y * 16);
-          dv.setInt32(that.player.y * 16);
-          dv.setUint8(that.player.color[0]);
-          dv.setUint8(that.player.color[1]);
-          dv.setUint8(that.player.color[2]);
-          dv.setUint8(that.player.tool);
-          that.ws.send(dv.buffer);
+        protectChunk: (x, y, newState = 1) => {
+          if (!this.isOpen() || !options.unsafe && this.player.rank < 2) return false;
+          const dv = new DataView(new ArrayBuffer(10));
+          dv.setInt32(0, x, true);
+          dv.setInt32(4, y, true);
+          dv.setUint8(8, newState ? 1 : 0);
+          this.ws.send(dv.buffer);
           return true;
         },
-        setColor(color) {
-          if (that.ws.readyState !== 1) return false;
-          that.player.color = color;
-
-          let dv = new WeirdDataView(new ArrayBuffer(12));
-          dv.setInt32(that.player.y * 16);
-          dv.setInt32(that.player.y * 16);
-          dv.setUint8(that.player.color[0]);
-          dv.setUint8(that.player.color[1]);
-          dv.setUint8(that.player.color[2]);
-          dv.setUint8(that.player.tool);
-          that.ws.send(dv.buffer);
-          return true;
-        },
-        protectChunk(x, y, newState = 1) {
-          if (that.ws.readyState !== 1 || that.player.rank < 2 && that.clientOptions.unsafe) return false;
-          let dv = new WeirdDataView(new ArrayBuffer(10));
-          dv.setInt32(x);
-          dv.setInt32(y);
-          dv.setUint8(newState);
-          that.ws.send(dv.buffer);
-          return true;
-        },
-        clearChunk(x, y, color) {
-          if (that.ws.readyState !== 1 || that.player.rank < 2 && that.clientOptions.unsafe) return false;
-          if (that.clientOptions.protocol === 0) {
+        clearChunk: (x, y, color = this.player.color) => {
+          if (!this.isOpen() || !options.unsafe && this.player.rank < 2) return false;
+          if (options.protocol === 0) {
             if (color[0] === 255 && color[1] === 255 && color[2] === 255) {
-              let dv = new WeirdDataView(new ArrayBuffer(9));
-              dv.setInt32(x);
-              dv.setInt32(y);
-              that.ws.send(dv.buffer);
+              const dv = new DataView(new ArrayBuffer(9));
+              dv.setInt32(0, x, true);
+              dv.setInt32(4, y, true);
+              this.ws.send(dv.buffer);
             } else {
-              that.world.pasteChunk(x, y, Client.utils.createChunkFromRGB(color));
+              this.world.pasteChunk(x, y, Client.utils.createChunkFromRGB(color));
             }
-          } else {
-            let dv = new WeirdDataView(new ArrayBuffer(13));
-            dv.setInt32(x);
-            dv.setInt32(y);
-            dv.setUint8(color[0]);
-            dv.setUint8(color[1]);
-            dv.setUint8(color[2]);
-            that.ws.send(dv.buffer);
+            return true;
           }
+          const dv = new DataView(new ArrayBuffer(13));
+          dv.setInt32(0, x, true);
+          dv.setInt32(4, y, true);
+          dv.setUint8(8, color[0]);
+          dv.setUint8(9, color[1]);
+          dv.setUint8(10, color[2]);
+          this.ws.send(dv.buffer);
           return true;
         },
-        __requestChunk(x, y) {
-          let dv = new WeirdDataView(new ArrayBuffer(8));
-          dv.setInt32(x);
-          dv.setInt32(y);
-          that.ws.send(dv.buffer);
-          return true;
-        },
-        _requestChunk(x, y) {
-          return new Promise(async (resolve, reject) => {
-            if (that.pendingLoad[x + "," + y]) await that.pendingLoad[x + "," + y];
-
-            if (that.chunkSystem.getChunk(x, y)) return resolve(that.chunkSystem.getChunk(x, y));
-
-            let wb = Client.options.worldBorder;
-            if (!that.clientOptions.unsafe && (x > wb || y > wb || x < ~wb || y < ~wb)) return reject(false);
-
-            let func = ((cx, cy, data) => {
-              if (x !== cx || y !== cy) return;
-              that.off("chunk", func);
-              resolve(data);
-            });
-            that.on("chunk", func);
-            that.world.__requestChunk(x, y);
-          });
-        },
-        requestChunk(x, y, inaccurate) { // i think that there is simplier way but i can't invent it
+        // chunk coordinates, or pixel coordinates when inaccurate is true
+        requestChunk: (x, y, inaccurate) => {
           if (inaccurate) {
             x = Math.floor(x / Client.options.chunkSize);
             y = Math.floor(y / Client.options.chunkSize);
-          };
-          let chunk = that.world._requestChunk(x, y);
-
-          that.pendingLoad[x + "," + y] = new Promise(async resolve => {
-            resolve(await chunk);
-            delete that.pendingLoad[x + "," + y];
+          }
+          const chunk = this.chunkSystem.getChunk(x, y);
+          if (chunk) return Promise.resolve(chunk);
+          const key = `${x},${y}`;
+          let pending = this.pendingChunks.get(key);
+          if (pending) return pending.promise;
+          if (!this.isWorldConnected) return Promise.reject(new Error("Not connected to a world"));
+          const wb = Client.options.worldBorder;
+          if (x > wb || y > wb || x < ~wb || y < ~wb) return Promise.reject(new RangeError(`Chunk ${key} is outside of the world`));
+          pending = {};
+          pending.promise = new Promise((resolve, reject) => {
+            pending.resolve = resolve;
+            pending.reject = reject;
           });
-          return chunk;
+          this.pendingChunks.set(key, pending);
+          const size = this.tileSize;
+          const tileX = Math.floor(x / size);
+          const tileY = Math.floor(y / size);
+          const tileKey = `${tileX},${tileY}`;
+          let tile = this.loadQueue.get(tileKey);
+          if (!tile) this.loadQueue.set(tileKey, tile = { x: tileX * size, y: tileY * size, count: 0, missing: new Uint8Array(size * size) });
+          tile.missing[(y - tile.y) * size + x - tile.x] = 1;
+          tile.count++;
+          if (!this.loadScheduled) {
+            this.loadScheduled = true;
+            Promise.resolve().then(() => {
+              this.loadScheduled = false;
+              this.pumpLoadQueue();
+            });
+          }
+          return pending.promise;
         },
-        async getPixel(x, y) {
-          if (isBrowser)
-            if (that.clientOptions.simpleChunks) return OWOP.world.getPixel(x, y);
-          await that.world.requestChunk(x, y, true);
-
-          return that.chunkSystem.getPixel(x, y);
+        // inclusive chunk rectangle, resolves to the chunks row by row
+        requestArea: (x1, y1, x2, y2) => {
+          const chunks = [];
+          for (let y = Math.min(y1, y2), ey = Math.max(y1, y2); y <= ey; y++) {
+            for (let x = Math.min(x1, x2), ex = Math.max(x1, x2); x <= ex; x++) {
+              chunks.push(this.world.requestChunk(x, y));
+            }
+          }
+          return Promise.all(chunks);
+        },
+        getPixel: async (x = this.player.x, y = this.player.y) => {
+          if (isBrowser && options.simpleChunks) return OWOP.world.getPixel(x, y);
+          await this.world.requestChunk(x, y, true);
+          return this.chunkSystem.getPixel(x, y);
         }
       };
+
       this.captcha = {
         usedKeys: [],
-        login(key) {
-          if (!that.ws ||
-            that.ws.readyState !== 1) return false;
-          if (that.captcha.usedKeys.includes(key)) {
-            return false
-          } else if (!key.startsWith("LETMEINPLZ")) {
-            that.captcha.usedKeys.push(key);
-          }
-          that.ws.send(Client.options.misc.tokenVerification + key);
-          that.captcha.usedKeys.push(key);
+        login: key => {
+          if (!this.isOpen() || this.captcha.usedKeys.includes(key)) return false;
+          if (!key.startsWith("LETMEINPLZ")) this.captcha.usedKeys.push(key);
+          this.ws.send(Client.options.misc.tokenVerification + key);
           return true;
         },
-        renderCaptcha(uniqueName = true) {
-          // you can do it self only on browser
-          if (isBrowser) {
-            return new Promise(resolve => {
-              OWOP.windowSys.addWindow(new OWOP.windowSys.class.window(`Verification Needed` + (uniqueName ? String.fromCharCode(Math.random() * 100) : ""), {
-                closeable: true,
-                moveable: true
-              }, win => {
-                grecaptcha.render(win.addObj(OWOP.util.mkHTML('div', {})), {
-                  theme: 'dark',
-                  sitekey: that.clientOptions.captchaSiteKey,
-                  callback: token => {
-                    win.close();
-                    resolve(token);
-                  }
-                });
-              }));
-            });
-          } else {
-            throw new Error("Node JS can't use renderCaptcha")
-          }
+        renderCaptcha: (uniqueName = true) => {
+          if (!isBrowser) throw new Error("Node JS can't use renderCaptcha");
+          return new Promise(resolve => {
+            OWOP.windowSys.addWindow(new OWOP.windowSys.class.window("Verification Needed" + (uniqueName ? String.fromCharCode(Math.random() * 100) : ""), {
+              closeable: true,
+              moveable: true
+            }, win => {
+              grecaptcha.render(win.addObj(OWOP.util.mkHTML("div", {})), {
+                theme: "dark",
+                sitekey: options.captchaSiteKey,
+                callback: token => {
+                  win.close();
+                  resolve(token);
+                }
+              });
+            }));
+          });
         },
-        async renderAndLogin(unique = true) {
-          that.captcha.login(await that.captcha.renderCaptcha(unique));
-        }
+        renderAndLogin: async (unique = true) => this.captcha.login(await this.captcha.renderCaptcha(unique))
       };
+
       if (options.autoMakeSocket) this.makeSocket();
     }
+
     log(...args) {
       if (this.clientOptions.log) console.log(...args);
     }
+
+    isOpen() {
+      return !!this.ws && this.ws.readyState === 1;
+    }
+
+    sendPlayerUpdate() {
+      const dv = new DataView(new ArrayBuffer(12));
+      dv.setInt32(0, this.player.x * 16, true);
+      dv.setInt32(4, this.player.y * 16, true);
+      dv.setUint8(8, this.player.color[0]);
+      dv.setUint8(9, this.player.color[1]);
+      dv.setUint8(10, this.player.color[2]);
+      dv.setUint8(11, this.player.tool);
+      this.ws.send(dv.buffer);
+    }
+
+    // sends queued tiles without going over the server region load limit (kicks above 350 per 5 seconds) or its send buffer
+    pumpLoadQueue() {
+      if (this.loadTimer !== null || !this.isOpen()) return;
+      const maxInFlight = Math.max(this.maxAreaChunks, Client.options.regionSize * Client.options.regionSize);
+      const regions = (this.tileSize / Client.options.regionSize) ** 2;
+      for (const [key, tile] of this.loadQueue) {
+        if (this.chunksInFlight > 0 && this.chunksInFlight + tile.count > maxInFlight) return;
+        const bucket = this.regionBucket;
+        if (this.player.rank < 3 && !bucket.canSpend(regions)) {
+          this.loadTimer = setTimeout(() => {
+            this.loadTimer = null;
+            this.pumpLoadQueue();
+          }, bucket.timeUntil(regions));
+          return;
+        }
+        this.loadQueue.delete(key);
+        this.sendTile(tile);
+      }
+    }
+
+    // a few areas covering the missing chunks, or one 8 byte request per chunk without area support
+    sendTile(tile) {
+      const size = this.tileSize;
+      const max = this.clientOptions.areaRequests ? this.maxAreaChunks : 0;
+      const missing = tile.missing;
+      this.chunksInFlight += tile.count;
+      for (let i = 0; i < missing.length; i++) {
+        if (!missing[i]) continue;
+        const left = i % size;
+        const top = Math.floor(i / size);
+        if (max === 0) {
+          missing[i] = 0;
+          const dv = new DataView(new ArrayBuffer(8));
+          dv.setInt32(0, tile.x + left, true);
+          dv.setInt32(4, tile.y + top, true);
+          this.ws.send(dv.buffer);
+          continue;
+        }
+        let w = 1;
+        while (left + w < size && w < max && missing[i + w]) w++;
+        let h = 1;
+        grow: while (top + h < size && (h + 1) * w <= max) {
+          for (let j = 0; j < w; j++) if (!missing[i + h * size + j]) break grow;
+          h++;
+        }
+        for (let row = 0; row < h; row++) missing.fill(0, i + row * size, i + row * size + w);
+        const dv = new DataView(new ArrayBuffer(16));
+        dv.setInt32(0, tile.x + left, true);
+        dv.setInt32(4, tile.y + top, true);
+        dv.setInt32(8, tile.x + left + w - 1, true);
+        dv.setInt32(12, tile.y + top + h - 1, true);
+        this.ws.send(dv.buffer);
+      }
+    }
+
+    receiveChunk(x, y, data, locked) {
+      const isNew = !this.chunkSystem.getChunk(x, y);
+      this.chunkSystem.setChunk(x, y, data);
+      this.chunkSystem.setChunkProtection(x, y, locked);
+      const key = `${x},${y}`;
+      const pending = this.pendingChunks.get(key);
+      if (pending) {
+        this.pendingChunks.delete(key);
+        this.chunksInFlight--;
+        pending.resolve(data);
+      }
+      this.emit("chunk", x, y, data, locked, isNew);
+    }
+
+    resetWorldState() {
+      this.isWorldConnected = false;
+      this.players = {};
+      this.chunkSystem = new ChunkSystem();
+      this.loadQueue.clear();
+      clearTimeout(this.loadTimer);
+      this.loadTimer = null;
+      this.chunksInFlight = 0;
+      this.maxAreaChunks = 0;
+      this.tileSize = Client.options.regionSize;
+      const pending = this.pendingChunks;
+      this.pendingChunks = new Map();
+      for (const request of pending.values()) request.reject(new Error("Disconnected"));
+    }
+
     destroy() {
-      if (this.ws.readyState === 1) this.ws.terminate();
       this.destroyed = true;
+      if (this.ws && this.ws.readyState <= 1) {
+        if (this.ws.terminate) this.ws.terminate();
+        else this.ws.close();
+      }
       this.emit("destroy");
     }
+
     makeSocket() {
-      let ws = new WebSocket(this.clientOptions.ws, isBrowser ? undefined : this.clientOptions);
-
-      this.players = {};
+      const options = this.clientOptions;
+      const ws = isBrowser ? new WebSocketImpl(options.ws) : new WebSocketImpl(options.ws, {
+        origin: options.origin,
+        agent: options.agent,
+        headers: options.headers
+      });
       ws.binaryType = "arraybuffer";
+      this.resetWorldState();
 
-      ws.onopen = () => {
-        this.emit("open", ...arguments);
+      ws.onopen = event => {
+        this.emit("open", event);
         this.log("Connected");
-      }
-      ws.onclose = () => {
-        this.emit("close", ...arguments);
-        this.isWorldConnected = false;
+      };
+      ws.onclose = event => {
+        this.resetWorldState();
+        this.emit("close", event);
         this.log("Disconnected");
-        // if someone dumb will set this.reconnectTries to 0 then it will change after \/ to -1 (endless) but will not connect
-        if (!this.destroyed && this.clientOptions.reconnect && (this.reconnectTries === -1 || this.reconnectTries--)) setTimeout(this.makeSocket.bind(this), this.clientOptions.reconnectTime)
-      }
-
-      ws.onmessage = e => {
-        let msg = e.data;
-        this.emit("rawMessage", msg);
-
-        const isBinary = typeof msg !== "string";
-
-        if (isBinary) {
-          let dv = new WeirdDataView(msg);
-          let len = dv.byteLength;
-          switch (dv.getUint8()) {
-            case Client.options.opcode.setId: {
-              this.player.id = dv.getUint32();;
-              this.isWorldConnected = true;
-
-              this.player.rank = 0;
-
-              this.log(`Joined world '${this.world.name}' and got id '${this.player.id}'`);
-
-              if (this.clientOptions.adminlogin) this.chat.send("/adminlogin " + this.clientOptions.adminlogin);
-              if (this.clientOptions.modlogin) this.chat.send("/modlogin " + this.clientOptions.modlogin);
-              if (this.clientOptions.pass) this.chat.send("/pass " + this.clientOptions.pass);
-              if (this.clientOptions.nick) this.chat.send("/nick " + this.clientOptions.nick);
-
-              this.emit("join", this.world.name, this.player.id);
-              break;
-            }
-            case Client.options.opcode.worldUpdate: {
-              let count = dv.getUint8(); // players update size
-
-              let updatedPlayers = {};
-              let newPlayers = [];
-              for (let i = 0; i < count; i++) { // player updates
-                let id = dv.getUint32(); // player id
-                //let isNew = false;
-                if (!this.players[id]) {
-                  //isNew = true;
-                  this.players[id] = new Client.utils.Player(id);
-                  newPlayers.push(id);
-                }
-                let player = updatedPlayers[id] = this.players[id];
-
-                player.x = dv.getInt32() / 16; // x
-                player.y = dv.getInt32() / 16; // y
-
-                player.color[0] = dv.getUint8(); // r
-                player.color[1] = dv.getUint8(); // g
-                player.color[2] = dv.getUint8(); // b
-                player.tool = dv.getUint8(); // tool
-                player.tool = Client.options.tools[player.tool] ? player.tool : 0;
-                player.rank = Math.max(player.rank, Client.options.tools[player.tool][0]);
-              }
-              if (count) {
-                this.emit("updatedPlayers", updatedPlayers);
-                if (newPlayers.length) this.emit("newPlayers", newPlayers);
-              }
-
-              count = dv.getUint16(); // pixels update size
-              let updatedPixels = [];
-              for (let i = 0; i < count; i++) { // pixel updates
-                let pixel = {};
-                if (this.clientOptions.protocol === 1) pixel.id = dv.getUint32(); // player which set pixel id
-                pixel.x = dv.getInt32(); // pixel x
-                pixel.y = dv.getInt32(); // y
-                pixel.color = [dv.getUint8(), dv.getUint8(), dv.getUint8()];
-
-                this.chunkSystem.setPixel(pixel.x, pixel.y, pixel.color);
-
-                updatedPixels.push(pixel);
-                //this.emit("pixelUpdate", pixel);
-              }
-              if (count) this.emit("updatedPixels", updatedPixels);
-
-              count = dv.getUint8(); // disconnections of players update size
-              let disconnectedPlayers = [];
-              for (let i = 0; i < count; i++) {
-                let leftId = dv.getUint32();
-                disconnectedPlayers.push(leftId);
-                delete this.players[leftId];
-              }
-              if (count) this.emit("playersLeft", disconnectedPlayers);
-              break;
-            }
-            case Client.options.opcode.captcha: {
-              let id = dv.getUint8();
-              this.emit("captcha", id);
-              switch (id) {
-                case Client.options.captchaState.WAITING: {
-                  this.log("Captcha State: 0 (WAITING)");
-                  if (this.clientOptions.captchaPass) {
-                    this.captcha.login("LETMEINPLZ" + this.clientOptions.captchaPass);
-                    this.log("Trying to login using captcha pass");
-                  } else if (this.clientOptions.captchaToken) {
-                    this.log("Trying to login using captcha token");
-                    if (!this.captcha.login(this.clientOptions.captchaToken)) console.log("login failed token already used");
-                  }
-                  break;
-                }
-                case Client.options.captchaState.VERIFYING: {
-                  this.log("Captcha State: 1 (VERIFYING)");
-                  break;
-                }
-                case Client.options.captchaState.VERIFIED: {
-                  this.log("Captcha State: 2 (VERIFIED)");
-                  break;
-                }
-                case Client.options.captchaState.OK: {
-                  this.log("Captcha State: 3 (OK)");
-                  if (this.clientOptions.autoConnectWorld) this.world.join(this.clientOptions.world);
-                  break;
-                }
-                case Client.options.captchaState.INVALID: {
-                  this.log("Captcha State: 4 (INVALID)");
-                  break;
-                }
-              }
-              break;
-            }
-            case Client.options.opcode.chunkLoad: {
-              let chunkX = dv.getInt32();
-              let chunkY = dv.getInt32();
-
-              let locked = !!dv.getUint8();
-              let chunk = new Uint8ClampedArray(msg, 10);
-
-              chunk = Client.utils.decompress(chunk);
-
-
-              let isNew = !this.chunkSystem.getChunk(chunkX, chunkY);
-              this.chunkSystem.setChunk(chunkX, chunkY, chunk);
-              this.chunkSystem.setChunkProtection(chunkX, chunkY, locked);
-
-              this.emit("chunk", chunkX, chunkY, chunk, locked, isNew);
-              break;
-            }
-            case Client.options.opcode.teleport: {
-              if (!this.clientOptions.teleport) break;
-              let x = dv.getInt32();
-              let y = dv.getInt32();
-
-              this.world.move(x, y); // lazy to write
-              this.emit("teleport", x, y);
-              break;
-            }
-            case Client.options.opcode.setRank: {
-              let rank = dv.getUint8();
-              this.player.rank = rank;
-              this.player.chatBucket = new Bucket(...Client.options.chatQuota[rank]);
-
-              this.emit("rank", rank);
-              break;
-            }
-            case Client.options.opcode.setPQuota: {
-              let rate = dv.getUint16();
-              let per = dv.getUint16();
-              this.player.pixelBucket = new Bucket(rate, per);
-
-              this.emit("pquota", rate, per);
-
-              this.log(`New pixelQuota: ${rate}x${per}`);
-              break;
-            }
-            case Client.options.opcode.chunkProtected: {
-              let chunkX = dv.getInt32();
-              let chunkY = dv.getInt32();
-
-              let locked = !!dv.getUint8();
-
-              this.chunkSystem.setChunkProtection(chunkX, chunkY, locked);
-              this.emit("chunkProtect", chunkX, chunkY, locked);
-              break;
-            }
-          }
-        } else {
-          if (msg.toLowerCase().startsWith("you are banned")) {
-            this.destroy();
-            this.emit("ban", msg);
-          }
-          let parsedMessage = this.chat.parseMessage(msg);
-          let userInfo = parsedMessage[0];
-          if (userInfo) {
-            if (userInfo.id) {
-              if (this.players[userInfo.id]) {
-                this.players[userInfo.id].nick = userInfo.nick;
-              }
-            }
-          }
-          msg = this.chat.recvModifier(msg);
-
-          if (this.chat.messages.length > Client.options.maxChatBuffer) this.chat.messages.shift();
-          this.chat.messages.push(msg);
-
-          if (msg.toLowerCase().startsWith("Nickname reset")) {
-            this.player.nick = "";
-          } else if (msg.toLowerCase().startsWith("Nickname set to")) {
-            this.player.nick = msg.slice("Nickname set to: \"".length, -1);
-          }
-          this.emit("message", msg, parsedMessage);
-          this.log(msg);
+        if (!this.destroyed && options.reconnect && this.reconnectTries !== 0) {
+          if (this.reconnectTries > 0) this.reconnectTries--;
+          setTimeout(() => this.makeSocket(), options.reconnectTime);
         }
-      }
+      };
+      ws.onerror = error => this.emit("error", error);
+      ws.onmessage = event => {
+        this.emit("rawMessage", event.data);
+        if (typeof event.data === "string") this.handleText(event.data);
+        else this.handleBinary(event.data);
+      };
 
       this.ws = ws;
     }
+
+    handleBinary(msg) {
+      const op = Client.options.opcode;
+      const dv = new WeirdDataView(msg);
+      switch (dv.getUint8()) {
+        case op.setId: {
+          this.player.id = dv.getUint32();
+          this.player.rank = 0;
+          this.player.pixelBucket = new Bucket(0, 1);
+          this.isWorldConnected = true;
+          this.log(`Joined world '${this.world.name}' and got id '${this.player.id}'`);
+
+          const options = this.clientOptions;
+          if (options.adminlogin) this.chat.send("/adminlogin " + options.adminlogin);
+          if (options.modlogin) this.chat.send("/modlogin " + options.modlogin);
+          if (options.pass) this.chat.send("/pass " + options.pass);
+          if (options.nick) this.chat.send("/nick " + options.nick);
+
+          this.emit("join", this.world.name, this.player.id);
+          break;
+        }
+        case op.worldUpdate: {
+          let count = dv.getUint8();
+          const updatedPlayers = {};
+          const newPlayers = [];
+          for (let i = 0; i < count; i++) {
+            const id = dv.getUint32();
+            let player = this.players[id];
+            if (!player) {
+              player = this.players[id] = new Client.utils.Player(id);
+              newPlayers.push(id);
+            }
+            updatedPlayers[id] = player;
+            player.x = dv.getInt32() / 16;
+            player.y = dv.getInt32() / 16;
+            player.color[0] = dv.getUint8();
+            player.color[1] = dv.getUint8();
+            player.color[2] = dv.getUint8();
+            const tool = dv.getUint8();
+            player.tool = Client.options.tools[tool] ? tool : 0;
+            player.rank = Math.max(player.rank, Client.options.tools[player.tool][0]);
+          }
+          if (count) {
+            this.emit("updatedPlayers", updatedPlayers);
+            if (newPlayers.length) this.emit("newPlayers", newPlayers);
+          }
+
+          count = dv.getUint16();
+          const updatedPixels = [];
+          for (let i = 0; i < count; i++) {
+            const pixel = {};
+            if (this.clientOptions.protocol === 1) pixel.id = dv.getUint32();
+            pixel.x = dv.getInt32();
+            pixel.y = dv.getInt32();
+            pixel.color = [dv.getUint8(), dv.getUint8(), dv.getUint8()];
+            this.chunkSystem.setPixel(pixel.x, pixel.y, pixel.color);
+            updatedPixels.push(pixel);
+          }
+          if (count) this.emit("updatedPixels", updatedPixels);
+
+          count = dv.getUint8();
+          const disconnectedPlayers = [];
+          for (let i = 0; i < count; i++) {
+            const id = dv.getUint32();
+            disconnectedPlayers.push(id);
+            delete this.players[id];
+          }
+          if (count) this.emit("playersLeft", disconnectedPlayers);
+          break;
+        }
+        case op.chunkLoad: {
+          const x = dv.getInt32();
+          const y = dv.getInt32();
+          const locked = !!dv.getUint8();
+          const data = new Uint8ClampedArray(Client.options.chunkSize * Client.options.chunkSize * 3);
+          Client.utils.decodeChunk(new Uint8Array(msg), 10, data);
+          this.receiveChunk(x, y, data, locked);
+          this.pumpLoadQueue();
+          break;
+        }
+        case op.chunkArea: {
+          const areaX = dv.getInt32();
+          const areaY = dv.getInt32();
+          const endX = areaX + dv.getUint16();
+          const endY = areaY + dv.getUint16();
+          const bytes = new Uint8Array(msg);
+          let pos = 13;
+          for (let y = areaY; y < endY; y++) {
+            for (let x = areaX; x < endX; x++) {
+              const locked = !!bytes[pos];
+              const data = new Uint8ClampedArray(Client.options.chunkSize * Client.options.chunkSize * 3);
+              pos = Client.utils.decodeChunk(bytes, pos + 1, data);
+              this.receiveChunk(x, y, data, locked);
+            }
+          }
+          this.pumpLoadQueue();
+          break;
+        }
+        case op.areaLimit: {
+          this.maxAreaChunks = dv.getUint32();
+          const size = Client.options.regionSize;
+          const tile = Math.floor(Math.sqrt(this.maxAreaChunks) / size) * size;
+          this.tileSize = Math.max(size, Math.min(Client.options.maxTileSize, tile));
+          break;
+        }
+        case op.teleport: {
+          const x = dv.getInt32();
+          const y = dv.getInt32();
+          if (this.clientOptions.teleport) this.world.move(x, y);
+          this.emit("teleport", x, y);
+          break;
+        }
+        case op.setRank: {
+          const rank = dv.getUint8();
+          this.player.rank = rank;
+          this.player.chatBucket = new Bucket(...Client.options.chatQuota[rank]);
+          this.emit("rank", rank);
+          break;
+        }
+        case op.captcha: {
+          const state = dv.getUint8();
+          this.emit("captcha", state);
+          const states = Client.options.captchaState;
+          this.log(`Captcha state: ${state} (${Object.keys(states).find(k => states[k] === state)})`);
+          if (state === states.WAITING) {
+            if (this.clientOptions.captchaPass) {
+              this.log("Trying to login using captcha pass");
+              this.captcha.login("LETMEINPLZ" + this.clientOptions.captchaPass);
+            } else if (this.clientOptions.captchaToken) {
+              this.log("Trying to login using captcha token");
+              if (!this.captcha.login(this.clientOptions.captchaToken)) this.log("Login failed, token already used");
+            }
+          } else if (state === states.OK && this.clientOptions.autoConnectWorld) {
+            this.world.join(this.clientOptions.world);
+          }
+          break;
+        }
+        case op.setPQuota: {
+          const rate = dv.getUint16();
+          const per = dv.getUint16();
+          const multiplier = dv.byteLength >= 6 ? dv.getUint8() / 10 : 1;
+          const old = this.player.pixelBucket;
+          old.update();
+          const bucket = new Bucket(rate, per);
+          bucket.allowance = Math.min(old.allowance, rate);
+          this.player.pixelBucket = bucket;
+          this.player.pixelMultiplier = multiplier;
+          this.emit("pquota", rate, per, multiplier);
+          this.log(`New pixelQuota: ${rate}x${per}`);
+          break;
+        }
+        case op.chunkProtected: {
+          const x = dv.getInt32();
+          const y = dv.getInt32();
+          const locked = !!dv.getUint8();
+          this.chunkSystem.setChunkProtection(x, y, locked);
+          this.emit("chunkProtect", x, y, locked);
+          break;
+        }
+        case op.maxCount: {
+          this.emit("maxCount", dv.getUint16());
+          break;
+        }
+        case op.donUntil: {
+          const low = dv.getUint32();
+          this.player.donationUntil = dv.getUint32() * 0x100000000 + low;
+          this.emit("donation", this.player.donationUntil);
+          break;
+        }
+      }
+    }
+
+    handleText(msg) {
+      if (msg.toLowerCase().startsWith("you are banned")) {
+        this.destroy();
+        this.emit("ban", msg);
+      }
+      const parsedMessage = this.chat.parseMessage(msg);
+      const user = parsedMessage[0];
+      if (user && user.id && this.players[user.id]) this.players[user.id].nick = user.nick;
+
+      msg = this.chat.recvModifier(msg);
+      if (this.chat.messages.length >= Client.options.maxChatBuffer) this.chat.messages.shift();
+      this.chat.messages.push(msg);
+
+      const nick = /^\[Server\]: Nickname set to '(.*)'\.$/.exec(msg);
+      if (nick) this.player.nick = nick[1];
+      else if (msg === "[Server]: Nickname cleared.") this.player.nick = "";
+
+      this.emit("message", msg, parsedMessage);
+      this.log(msg);
+    }
   }
 
-  if (isBrowser) {
-    return { // browser
-      install: () => {},
-      uninstall: () => {
-        alert("Refresh page to uninstall.");
-      },
-      Client,
-      ChunkSystem,
-      WeirdDataView,
-      EventEmitter, // should be defined globally
-      Bucket,
-      canvasUtils
-    }
-  } else if (!isBrowser) {
-    module.exports = {
-      Client,
-      ChunkSystem,
-      WeirdDataView,
-      Bucket,
-      canvasUtils
-    }
-  }
+  const exported = { Client, ChunkSystem, WeirdDataView, EventEmitter, Bucket, canvasUtils };
+  if (isBrowser) return Object.assign({ install() {}, uninstall() { alert("Refresh page to uninstall."); } }, exported);
+  module.exports = exported;
 })();
